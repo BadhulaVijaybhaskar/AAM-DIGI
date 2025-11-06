@@ -1,0 +1,168 @@
+services:
+  # Database
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_DB: aam_dev
+      POSTGRES_USER: aam_user
+      POSTGRES_PASSWORD: aam_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aam_user -d aam_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for event bus and caching
+  redis:
+    image: redis:6-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Vault for secrets management (dev mode)
+  vault:
+    image: vault:1.13
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-root-token
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "8200:8200"
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Orchestrator service
+  orchestrator:
+    build: ../orchestrator
+    environment:
+      POSTGRES_DSN: postgresql://aam_user:aam_password@postgres:5432/aam_dev
+      REDIS_URL: redis://redis:6379/0
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: dev-root-token
+      JWT_SECRET: dev-jwt-secret-key
+      POLICY_MODE: internal
+      DRY_RUN: "true"
+      MONTHLY_BUDGET_CAP: "15000"
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # CRM service
+  crm:
+    build: ../crm
+    environment:
+      POSTGRES_DSN: postgresql://aam_user:aam_password@postgres:5432/aam_dev
+      REDIS_URL: redis://redis:6379/0
+      DRY_RUN: "true"
+    ports:
+      - "8002:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # CRM UI (HITL Interface)
+  crm-ui:
+    build:
+      context: ../crm/ui
+      dockerfile: Dockerfile
+    environment:
+      CRM_API_URL: http://crm:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - crm
+
+  # Content Agent (for testing)
+  content-agent:
+    build:
+      context: ../agents/atom_content
+      dockerfile: Dockerfile
+    environment:
+      CRM_API_URL: http://crm:8000
+      DRY_RUN: "true"
+    ports:
+      - "8003:8000"
+    depends_on:
+      - crm
+
+  # Execution Engine
+  execution-engine:
+    build:
+      context: ../execution
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_DSN: postgresql://aam_user:aam_password@postgres:5432/aam_dev
+      REDIS_URL: redis://redis:6379/0
+      CRM_API_URL: http://crm:8000
+      DRY_RUN: "true"
+    ports:
+      - "8004:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      crm:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Marketplace
+  marketplace:
+    build:
+      context: ../marketplace
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_DSN: postgresql://aam_user:aam_password@postgres:5432/aam_dev
+      DRY_RUN: "true"
+    ports:
+      - "8005:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  postgres_data:
+
+networks:
+  default:
+    name: aam_network
